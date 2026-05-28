@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Voronoi Diagram Generator</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: radial-gradient(ellipse at top, #18181b 0%, #09090b 70%); min-height: 100vh; }
+  @keyframes fadeIn { from { opacity: 0; transform: scale(0.96);} to { opacity: 1; transform: scale(1);} }
+  .fade-in { animation: fadeIn 0.6s ease-out both; }
+  @keyframes pulse-glow { 0%,100%{ box-shadow:0 0 0 0 rgba(168,85,247,0.5);} 50%{ box-shadow:0 0 24px 4px rgba(168,85,247,0.8);} }
+  .pulse-glow { animation: pulse-glow 2s ease-in-out infinite; }
+  canvas { display:block; image-rendering: pixelated; }
+  .toast { animation: fadeIn 0.3s ease-out both; }
+</style>
+</head>
+<body class="text-zinc-100 font-sans">
+<main class="max-w-4xl mx-auto p-4 sm:p-8">
+  <header class="mb-6">
+    <h1 class="text-3xl sm:text-4xl font-bold bg-gradient-to-r from-violet-400 to-fuchsia-400 bg-clip-text text-transparent">Voronoi Diagram Generator</h1>
+    <p class="text-zinc-400 text-sm mt-1">点群最近傍ピクセル塗りでボロノイ図を生成</p>
+  </header>
+
+  <section class="bg-zinc-900/60 backdrop-blur rounded-xl border border-zinc-800 p-4 mb-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
+    <label class="block">
+      <span class="text-xs text-zinc-400">点の数</span>
+      <select id="pointCount" aria-label="点の数" class="mt-1 w-full bg-zinc-800 text-zinc-100 rounded px-2 py-1.5 border border-zinc-700">
+        <option value="10">10 個</option>
+        <option value="30" selected>30 個</option>
+        <option value="50">50 個</option>
+        <option value="100">100 個</option>
+      </select>
+    </label>
+    <label class="block">
+      <span class="text-xs text-zinc-400">色相モード</span>
+      <select id="colorMode" aria-label="色相モード" class="mt-1 w-full bg-zinc-800 text-zinc-100 rounded px-2 py-1.5 border border-zinc-700">
+        <option value="rainbow" selected>rainbow（虹）</option>
+        <option value="grayscale">grayscale（モノクロ）</option>
+        <option value="sunset">sunset（夕焼け）</option>
+      </select>
+    </label>
+    <div class="flex items-end">
+      <button id="genBtn" aria-label="ボロノイ図を生成" class="w-full bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white font-semibold rounded px-4 py-2 pulse-glow">
+        生成する
+      </button>
+    </div>
+  </section>
+
+  <section class="bg-zinc-900/60 backdrop-blur rounded-xl border border-zinc-800 p-4">
+    <div class="flex items-center justify-between mb-2">
+      <span class="text-sm text-zinc-300" id="statusLabel" aria-live="polite">準備完了</span>
+      <label class="text-xs text-zinc-400 flex items-center gap-2">
+        <input type="checkbox" id="showPoints" aria-label="点表示" checked class="accent-violet-500" />
+        点を表示
+      </label>
+    </div>
+    <div class="flex justify-center">
+      <canvas id="vCanvas" width="400" height="400" class="rounded-lg border border-zinc-700 fade-in" aria-label="ボロノイ図キャンバス"></canvas>
+    </div>
+  </section>
+
+  <div id="toast" role="status" class="fixed bottom-6 left-1/2 -translate-x-1/2 hidden bg-zinc-800 text-zinc-100 px-4 py-2 rounded-lg shadow-lg border border-zinc-700"></div>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const LS_KEY = "voronoi-diagram-gen:lastSettings";
+
+  const canvas = document.getElementById("vCanvas");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+  const pointCountEl = document.getElementById("pointCount");
+  const colorModeEl = document.getElementById("colorMode");
+  const genBtn = document.getElementById("genBtn");
+  const statusLabel = document.getElementById("statusLabel");
+  const showPointsEl = document.getElementById("showPoints");
+  const toast = document.getElementById("toast");
+
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.remove("hidden");
+    toast.classList.add("toast");
+    setTimeout(() => { toast.classList.add("hidden"); toast.classList.remove("toast"); }, 1800);
+  }
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      if (s && typeof s === "object") {
+        if (s.pointCount) pointCountEl.value = String(s.pointCount);
+        if (s.colorMode) colorModeEl.value = String(s.colorMode);
+        if (typeof s.showPoints === "boolean") showPointsEl.checked = s.showPoints;
+      }
+    } catch (_) {}
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({
+        pointCount: parseInt(pointCountEl.value, 10),
+        colorMode: colorModeEl.value,
+        showPoints: showPointsEl.checked,
+      }));
+    } catch (_) {}
+  }
+
+  function colorFor(i, n, mode) {
+    if (mode === "grayscale") {
+      const g = Math.floor(20 + (i / n) * 220);
+      return [g, g, g];
+    }
+    if (mode === "sunset") {
+      const t = i / n;
+      const r = Math.floor(255 * (0.4 + 0.6 * t));
+      const g = Math.floor(80 + 120 * Math.sin(t * Math.PI));
+      const b = Math.floor(50 + 120 * (1 - t));
+      return [r, g, b];
+    }
+    // rainbow HSL → RGB
+    const h = (i * 360 / Math.max(n,1)) % 360;
+    return hslToRgb(h / 360, 0.65, 0.55);
+  }
+
+  function hslToRgb(h, s, l) {
+    let r, g, b;
+    if (s === 0) { r = g = b = l; }
+    else {
+      const hue2rgb = (p, q, t) => {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1/6) return p + (q - p) * 6 * t;
+        if (t < 1/2) return q;
+        if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+        return p;
+      };
+      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      const p = 2 * l - q;
+      r = hue2rgb(p, q, h + 1/3);
+      g = hue2rgb(p, q, h);
+      b = hue2rgb(p, q, h - 1/3);
+    }
+    return [Math.round(r*255), Math.round(g*255), Math.round(b*255)];
+  }
+
+  function generate() {
+    saveSettings();
+    const n = parseInt(pointCountEl.value, 10);
+    const mode = colorModeEl.value;
+    statusLabel.textContent = "計算中…";
+    genBtn.disabled = true;
+
+    // 点群生成
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      pts.push({
+        x: Math.floor(Math.random() * W),
+        y: Math.floor(Math.random() * H),
+        col: colorFor(i, n, mode),
+      });
+    }
+
+    setTimeout(() => {
+      const img = ctx.createImageData(W, H);
+      const data = img.data;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          let best = -1, bestD = Infinity;
+          for (let i = 0; i < n; i++) {
+            const dx = x - pts[i].x, dy = y - pts[i].y;
+            const d = dx*dx + dy*dy;
+            if (d < bestD) { bestD = d; best = i; }
+          }
+          const c = pts[best].col;
+          const idx = (y * W + x) * 4;
+          data[idx] = c[0]; data[idx+1] = c[1]; data[idx+2] = c[2]; data[idx+3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+
+      if (showPointsEl.checked) {
+        ctx.save();
+        ctx.fillStyle = "rgba(255,255,255,0.85)";
+        ctx.strokeStyle = "rgba(0,0,0,0.7)";
+        ctx.lineWidth = 1;
+        for (const p of pts) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 2.5, 0, Math.PI*2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      canvas.classList.remove("fade-in");
+      void canvas.offsetWidth;
+      canvas.classList.add("fade-in");
+
+      statusLabel.textContent = "完了: " + escapeHtml(String(n)) + " 点 / " + escapeHtml(mode);
+      genBtn.disabled = false;
+      showToast("生成完了");
+    }, 30);
+  }
+
+  genBtn.addEventListener("click", generate);
+  showPointsEl.addEventListener("change", saveSettings);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); generate(); }
+  });
+
+  loadSettings();
+  generate();
+})();
+</script>
+</body>
+</html>
